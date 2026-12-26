@@ -22,27 +22,34 @@ permissions:
 jobs:
   ios:
     name: iOS
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Build and test when an Xcode project is present
+      - name: Install XcodeGen
+        timeout-minutes: 20
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        timeout-minutes: 5
+        run: xcodegen generate
+
+      - name: Build and test
         timeout-minutes: 35
         run: |
           set -euo pipefail
 
-          project="$(find . -name '*.xcodeproj' -not -path '*/.*' -print | awk '{ n=gsub(/\//,"/") } n < depth || best == "" { depth=n; best=$0 } END { print best }')"
-          if [[ -z "${project}" ]]; then
-            echo "::notice::No .xcodeproj found; skipping xcodebuild."
-            exit 0
+          project="QuietCast.xcodeproj"
+          scheme="QuietCast"
+          if [[ ! -d "${project}" ]]; then
+            echo "::error::${project} was not generated."
+            exit 1
           fi
 
-          scheme="$(xcodebuild -project "${project}" -list -json | python3 -c 'import json,sys; raw=sys.stdin.read(); start=raw.find("{"); data=json.loads(raw[start:] if start>=0 else "{}"); schemes=data.get("project",{}).get("schemes") or []; print(schemes[0] if schemes else "")')"
-          if [[ -z "${scheme}" ]]; then
-            scheme="$(basename "${project}" .xcodeproj)"
-          fi
           echo "Project: ${project}"
           echo "Scheme: ${scheme}"
 
@@ -64,13 +71,14 @@ jobs:
             COMPILER_INDEX_STORE_ENABLE=NO
           )
 
+          xcodebuild build "${common[@]}"
           xcodebuild build-for-testing "${common[@]}" -resultBundlePath "${result}"
           rm -rf "${result}"
           xcodebuild test-without-building "${common[@]}" -resultBundlePath "${result}"
 
       - name: Upload test results
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         timeout-minutes: 5
         with:
           name: xcresult
@@ -87,7 +95,9 @@ jobs:
       has_package: ${{ steps.look.outputs.has_package }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Look for a root package manifest
         id: look
@@ -106,14 +116,16 @@ jobs:
     if: needs.package-check.outputs.has_package == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: swift:6.0-jammy
+    container: swift:6.4-noble
     steps:
       - name: Install git
         timeout-minutes: 5
         run: apt-get update && apt-get install -y git
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Test
         timeout-minutes: 15

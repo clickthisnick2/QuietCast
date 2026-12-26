@@ -1,0 +1,92 @@
+name: QuietCast
+
+options:
+  bundleIdPrefix: com.quietcast
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+packages:
+  QuietCast:
+    path: .
+
+targets:
+  QuietCast:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: QuietCast
+        excludes:
+          - Info.plist
+          - QuietCast.entitlements
+      - path: QuietCast/Info.plist
+        buildPhase: none
+      - path: QuietCast/QuietCast.entitlements
+        buildPhase: none
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.quietcast.QuietCast
+        PRODUCT_NAME: QuietCast
+        INFOPLIST_FILE: QuietCast/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: QuietCast
+        INFOPLIST_KEY_LSRequiresIPhoneOS: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        CODE_SIGN_ENTITLEMENTS: QuietCast/QuietCast.entitlements
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.0"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+
+  QuietCastTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: QuietCastTests
+    dependencies:
+      - package: QuietCast
+        product: QuietCastLogic
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.quietcast.QuietCastTests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        # Logic tests import QuietCastLogic; they do not need the app as TEST_HOST.
+        TEST_HOST: ""
+        BUNDLE_LOADER: ""
+
+schemes:
+  QuietCast:
+    build:
+      targets:
+        QuietCast: all
+        QuietCastTests:
+          - test
+          - analyze
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - QuietCastTests
+    archive:
+      config: Release

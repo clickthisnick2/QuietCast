@@ -40,13 +40,14 @@ final class AppSettings {
     private let defaults: UserDefaults
 
     /// Playback and volume reactions. The app installs these at launch. Tests leave them empty.
+    /// These run from `onMain`, so they stay on the main actor with playback and volume.
     struct Reactions {
-        var clampOutputVolume: () -> Void = {}
-        var applyPlaybackRate: () -> Void = {}
-        var enforceSystemVolumeCap: () -> Void = {}
-        var enforceSystemVolumeFloor: () -> Void = {}
-        var systemVolumeLockChanged: () -> Void = {}
-        var scheduleVolumeRangeReenable: () -> Void = {}
+        var clampOutputVolume: @MainActor () -> Void = {}
+        var applyPlaybackRate: @MainActor () -> Void = {}
+        var enforceSystemVolumeCap: @MainActor () -> Void = {}
+        var enforceSystemVolumeFloor: @MainActor () -> Void = {}
+        var systemVolumeLockChanged: @MainActor () -> Void = {}
+        var scheduleVolumeRangeReenable: @MainActor () -> Void = {}
     }
 
     var reactions = Reactions()

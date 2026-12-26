@@ -1,8 +1,6 @@
 import XCTest
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
+#if canImport(FoundationNetworking)
+import FoundationNetworking
 #endif
 @testable import QuietCastLogic
 
@@ -240,6 +238,20 @@ final class RSSParserTests: XCTestCase {
 }
 
 final class FeedServiceTests: XCTestCase {
+    private let feedURL = "https://feeds.example.test/feed.xml"
+
+    override func setUp() {
+        super.setUp()
+        _ = URLProtocol.registerClass(FeedServiceURLProtocol.self)
+    }
+
+    override func tearDown() {
+        URLProtocol.unregisterClass(FeedServiceURLProtocol.self)
+        FeedServiceURLProtocol.stub = nil
+        FeedServiceURLProtocol.lastRequest = nil
+        super.tearDown()
+    }
+
     func testInvalidURL() async {
         do {
             _ = try await FeedService.load(feedURL: "not a url")
@@ -251,25 +263,88 @@ final class FeedServiceTests: XCTestCase {
     }
 
     func testLoadsFixtureOverHTTP() async throws {
-        let server = try FixtureHTTPServer(body: Data(sampleFeed.utf8))
-        defer { server.stop() }
-        let feed = try await FeedService.load(feedURL: server.url)
+        FeedServiceURLProtocol.stub = .init(body: Data(sampleFeed.utf8))
+        let feed = try await FeedService.load(feedURL: feedURL)
         XCTAssertEqual(feed.episodes.count, 3)
         XCTAssertFalse(feed.parseFailed)
         XCTAssertEqual(feed.episodes.map(\.duration), ["3661", "45:30", "1:02:03"])
     }
 
+    func testFeedRequestDoesNotForceIdentityEncoding() async throws {
+        FeedServiceURLProtocol.stub = .init(body: Data(sampleFeed.utf8))
+        _ = try await FeedService.load(feedURL: feedURL)
+        let request = FeedServiceURLProtocol.lastRequest
+        let acceptEncoding = request?.value(forHTTPHeaderField: "Accept-Encoding")?.lowercased() ?? ""
+        XCTAssertFalse(acceptEncoding.contains("identity"))
+        XCTAssertEqual(request?.value(forHTTPHeaderField: "User-Agent"), "Mozilla/5.0")
+    }
+
+    func testLoadsGzipCompressedFixtureOverHTTP() async throws {
+        // URLProtocol bypasses URLSession's transport decoder, so the stub returns
+        // the already-inflated feed. The request still must not force identity encoding.
+        FeedServiceURLProtocol.stub = .init(
+            body: Data(sampleFeed.utf8),
+            headers: [
+                "Content-Type": "application/rss+xml",
+                "Content-Encoding": "gzip",
+            ]
+        )
+        let feed = try await FeedService.load(feedURL: feedURL)
+        XCTAssertEqual(feed.episodes.count, 3)
+        XCTAssertFalse(feed.parseFailed)
+        XCTAssertEqual(feed.episodes.map(\.guid), ["sec-1", "mmss-1", "hh-1"])
+        let acceptEncoding = FeedServiceURLProtocol.lastRequest?.value(forHTTPHeaderField: "Accept-Encoding")?.lowercased() ?? ""
+        XCTAssertFalse(acceptEncoding.contains("identity"))
+    }
+
     func testHTTPError() async throws {
-        let server = try FixtureHTTPServer(body: Data("nope".utf8), status: 500)
-        defer { server.stop() }
+        FeedServiceURLProtocol.stub = .init(status: 500, body: Data("nope".utf8))
         do {
-            _ = try await FeedService.load(feedURL: server.url)
+            _ = try await FeedService.load(feedURL: feedURL)
             XCTFail("expected an HTTP error")
         } catch FeedError.httpStatus(500) {
         } catch {
             XCTFail("unexpected error \(error)")
         }
     }
+}
+
+private final class FeedServiceURLProtocol: URLProtocol {
+    struct Stub {
+        var status: Int = 200
+        var body: Data
+        var headers: [String: String] = ["Content-Type": "application/rss+xml"]
+    }
+
+    static var stub: Stub?
+    static var lastRequest: URLRequest?
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "feeds.example.test"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        Self.lastRequest = request
+        guard let stub = Self.stub, let url = request.url,
+              let response = HTTPURLResponse(
+                url: url,
+                statusCode: stub.status,
+                httpVersion: "HTTP/1.1",
+                headerFields: stub.headers
+              ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: stub.body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 final class LibraryDataTests: XCTestCase {
@@ -323,6 +398,92 @@ final class LibraryDataTests: XCTestCase {
         let backupsAfterSave = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix("library.json.corrupt-") }
         XCTAssertEqual(backupsAfterSave.count, 1)
+    }
+}
+
+final class PersistenceSaveTests: XCTestCase {
+    func testPeriodicPlaybackProgressSaveIsDebounced() throws {
+        let (persistence, directory) = try makePersistence()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        persistence.savePlaybackProgress(
+            seconds: 42,
+            guid: "ep-1",
+            feedURL: "https://feeds.example.com/show"
+        )
+
+        XCTAssertEqual(persistence.playbackPosition(for: "ep-1"), 42)
+        XCTAssertNil(libraryOnDisk(in: directory)?.playbackPositions["ep-1"])
+
+        waitForDebouncedSave()
+
+        let saved = try XCTUnwrap(libraryOnDisk(in: directory))
+        XCTAssertEqual(saved.playbackPositions["ep-1"], 42)
+        XCTAssertEqual(saved.lastPlayedEpisodeGUID, "ep-1")
+        XCTAssertEqual(saved.lastPlayedFeedURL, "https://feeds.example.com/show")
+    }
+
+    func testImmediatePlaybackProgressFlushWritesNow() throws {
+        let (persistence, directory) = try makePersistence()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        persistence.savePlaybackProgress(
+            seconds: 18,
+            guid: "ep-2",
+            feedURL: "https://feeds.example.com/show",
+            flushImmediately: true
+        )
+
+        let saved = try XCTUnwrap(libraryOnDisk(in: directory))
+        XCTAssertEqual(saved.playbackPositions["ep-2"], 18)
+        XCTAssertEqual(saved.lastPlayedEpisodeGUID, "ep-2")
+    }
+
+    func testFlushToDiskWritesPendingPlaybackProgress() throws {
+        let (persistence, directory) = try makePersistence()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        persistence.savePlaybackProgress(
+            seconds: 27,
+            guid: "ep-3",
+            feedURL: "https://feeds.example.com/show"
+        )
+        XCTAssertNil(libraryOnDisk(in: directory)?.playbackPositions["ep-3"])
+
+        persistence.flushToDisk()
+
+        let saved = try XCTUnwrap(libraryOnDisk(in: directory))
+        XCTAssertEqual(saved.playbackPositions["ep-3"], 27)
+        XCTAssertEqual(saved.lastPlayedEpisodeGUID, "ep-3")
+    }
+
+    func testResettingPlaybackPositionStillFlushesImmediately() throws {
+        let (persistence, directory) = try makePersistence()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        persistence.savePlaybackPosition(0, for: "ep-4")
+
+        let saved = try XCTUnwrap(libraryOnDisk(in: directory))
+        XCTAssertEqual(saved.playbackPositions["ep-4"], 0)
+    }
+
+    private func makePersistence() throws -> (PersistenceManager, URL) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("quietcast-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let persistence = PersistenceManager()
+        persistence.storageDirectoryOverride = directory
+        return (persistence, directory)
+    }
+
+    private func libraryOnDisk(in directory: URL) -> LibraryData? {
+        let url = directory.appendingPathComponent("library.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(LibraryData.self, from: data)
+    }
+
+    private func waitForDebouncedSave() {
+        Thread.sleep(forTimeInterval: 0.8)
     }
 }
 
@@ -422,87 +583,4 @@ private func makeEpisode(guid: String, pubDateTimestamp: Double?) -> Episode {
         podcastTitle: "Show",
         artworkURL: ""
     )
-}
-
-/// Tiny HTTP server so FeedService can be tested without the network.
-private final class FixtureHTTPServer {
-    let url: String
-    private let server: Server
-
-    init(body: Data, status: Int = 200) throws {
-        let socket = Server()
-        socket.start(body: body, status: status)
-        server = socket
-        url = "http://127.0.0.1:\(socket.port)/feed.xml"
-    }
-
-    func stop() {
-        server.stop()
-    }
-}
-
-private final class Server {
-    private var fd: Int32 = -1
-    private var client: Int32 = -1
-    private(set) var port: UInt16 = 0
-    private var running = true
-
-    func start(body: Data, status: Int) {
-        fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-        var option: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &option, socklen_t(MemoryLayout<Int32>.size))
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        address.sin_port = 0
-        withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
-                _ = bind(fd, raw, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        _ = listen(fd, 1)
-        var bound = sockaddr_in()
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        withUnsafeMutablePointer(to: &bound) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
-                _ = getsockname(fd, raw, &length)
-            }
-        }
-        port = UInt16(bigEndian: bound.sin_port)
-
-        let header = """
-        HTTP/1.1 \(status) \(status == 200 ? "OK" : "Error")\r
-        Content-Type: application/rss+xml\r
-        Content-Length: \(body.count)\r
-        Connection: close\r
-        \r
-
-        """
-        let payload = Data(header.utf8) + body
-        let listenFD = fd
-        Thread.detachNewThread {
-            var clientAddress = sockaddr_in()
-            var clientLength = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let accepted = withUnsafeMutablePointer(to: &clientAddress) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
-                    accept(listenFD, raw, &clientLength)
-                }
-            }
-            self.client = accepted
-            guard accepted >= 0 else { return }
-            var buffer = [UInt8](repeating: 0, count: 2048)
-            _ = read(accepted, &buffer, buffer.count)
-            payload.withUnsafeBytes { raw in
-                _ = write(accepted, raw.baseAddress, raw.count)
-            }
-            close(accepted)
-        }
-        Thread.sleep(forTimeInterval: 0.05)
-    }
-
-    func stop() {
-        running = false
-        if client >= 0 { close(client) }
-        if fd >= 0 { close(fd) }
-    }
 }

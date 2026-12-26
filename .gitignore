@@ -22,6 +22,10 @@ xcuserdata/
 timeline.xctimeline
 playground.xcworkspace
 
+# XcodeGen output — regenerate with `xcodegen generate`
+*.xcodeproj/
+*.xcworkspace/
+
 # Swift Package Manager
 .build/
 .swiftpm/

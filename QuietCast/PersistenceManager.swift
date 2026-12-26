@@ -136,8 +136,8 @@ final class PersistenceManager {
     }
 
     /// Load the in-memory library, change it, and save.
-    /// Position updates pass `flushImmediately` so one write hits disk now.
-    /// Other edits stay on the short debounced save.
+    /// Critical writes pass `flushImmediately` so one write hits disk now.
+    /// Periodic playback progress and other edits stay on the short debounced save.
     func update(flushImmediately: Bool = false, _ mutate: (inout LibraryData) -> Void) {
         var library = loadLibrary()
         mutate(&library)
@@ -235,9 +235,11 @@ final class PersistenceManager {
         }
     }
 
-    /// Position and last-played episode in one disk write. Used by the playback tick.
-    func savePlaybackProgress(seconds: Double, guid: String, feedURL: String?) {
-        update(flushImmediately: true) { library in
+    /// Position and last-played episode in one write. The ~3s playback tick
+    /// uses the debounced save; pause, episode changes, and similar moments
+    /// pass `flushImmediately` so the position is on disk now.
+    func savePlaybackProgress(seconds: Double, guid: String, feedURL: String?, flushImmediately: Bool = false) {
+        update(flushImmediately: flushImmediately) { library in
             library.playbackPositions[guid] = seconds
             if let feedURL {
                 library.lastPlayedEpisodeGUID = guid

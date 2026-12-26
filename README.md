@@ -25,20 +25,16 @@ swift test
 
 There are no CocoaPods, Carthage, or third-party Swift package dependencies.
 
-### Xcode
-
-This repository does not generate an Xcode project. To run the same tests inside Xcode:
-
-1. Open the app project.
-2. File → Add Package Dependencies → Add Local… and choose this repository folder.
-3. File → New → Target → Unit Testing Bundle. Name it `QuietCastTests`.
-4. Remove the template test class Xcode creates.
-5. Add every file in the repo's `QuietCastTests/` folder to the `QuietCastTests` target, and do not add those files to the app target.
-6. In the test target's General tab, link the local package product `QuietCastLogic`. The tests use `@testable import QuietCastLogic`.
-7. Leave the app sources where they are, under `QuietCast/`.
-
-`Product → Test` then runs the bundle. `swift test` remains the check that does not need the `.xcodeproj`.
-
 ## Xcode project
 
-This repository does not generate an Xcode project. `QuietCast.xcodeproj` has to be created in Xcode and **committed**. Clones cannot build without that project file. Add the `QuietCast/` folder to the app target, include `silence.wav` as a bundle resource, and keep the app group entitlement. Do not leave the `.xcodeproj` only on one machine.
+The iOS app is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). The generated `QuietCast.xcodeproj` is not committed.
+
+```bash
+brew install xcodegen
+xcodegen generate
+open QuietCast.xcodeproj
+```
+
+`xcodegen generate` creates the `QuietCast` app target from the sources, assets, `Info.plist`, and entitlements in `QuietCast/`, keeps Swift 5 language mode and the iOS 17 deployment target, and links the local `QuietCastLogic` package into `QuietCastTests`. `Product → Test` then runs that bundle. `swift test` remains the check that does not need Xcode.
+
+CI installs XcodeGen, runs `xcodegen generate`, and builds the app for the iOS Simulator with `CODE_SIGNING_ALLOWED=NO`.
