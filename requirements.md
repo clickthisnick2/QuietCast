@@ -203,7 +203,7 @@ Three layers of volume control, each serving a different purpose:
 - **Validation**: Checks for valid URL with scheme.
 - **Duplicate detection**: Checks by normalized URL (lowercased, trailing slash stripped) and by podcast title.
 - **Loading overlay**: Semi-transparent overlay with progress spinner and "Loading feed..." text.
-- **HTTP**: The feed is parsed only after a 2xx response. Any other status is an error and the body is ignored.
+- **HTTP**: The feed is parsed only after a 2xx response. Any other status is an error and the body is ignored. Feed requests allow standard HTTP compression.
 - **RSS parsing**: Parses with `RSSParser`, then takes artwork from the first episode. The title is the channel title. A blank title falls back to the URL host, then "Unknown Podcast".
 - **Empty or unreadable feeds**: A parse failure, or a feed with zero episodes, shows an error and does not add the podcast.
 - **Error handling**: Specific messages for no internet, a non-2xx response, an unreadable feed, an empty feed, and a generic load failure.
@@ -244,7 +244,7 @@ Three layers of volume control, each serving a different purpose:
 - **Decode**: Every `LibraryData` key is read with `decodeIfPresent` and the same default as a new library, so a missing key still loads. If decoding throws, the file is moved to `library.json.corrupt-<yyyyMMdd-HHmmss>` (UTC) and the app continues with an empty library. If that move fails, later saves are refused so the unreadable file is not replaced with an empty one.
 - **Episode cache**: Per-feed cache files (`cache_{sanitized_url}.json`) in the shared container.
 - **In-memory cache**: Avoids repeated disk reads; `cachedLibrary` is updated in memory and periodically flushed.
-- **Debounced saves**: 500ms debounce window for rapid updates. Playback position saves flush immediately to disk to survive force-quits. Disk write failures are logged via `os.Logger`.
+- **Debounced saves**: 500ms debounce window for rapid updates, including periodic playback progress. Pause, episode changes, episode end, and other critical writes still flush immediately. Disk write failures are logged via `os.Logger`.
 - **Flush on background and termination**: `flushToDisk()` runs when the app enters `.inactive` or `.background`, and from `UIApplication.willTerminateNotification` when iOS delivers it.
 - **Remove all data for podcast**: `removeAllData(for:)` deletes downloaded files, the episode cache, playback positions, and played markers. It also clears that podcast's last-played entry, intro-skip override, and "Include in Random" exclusion. All of this is local. No network call is required.
 - **Clear all data**: Pauses playback, clears the overwrite block, deletes `library.json`, every `download_*` file, and every `cache_*` file. Then cancels in-flight download tasks and clears `downloadedGUIDs`. Posts `QuietCastDataCleared`, which resets the library list. `library.json.corrupt-*` backups are not deleted.

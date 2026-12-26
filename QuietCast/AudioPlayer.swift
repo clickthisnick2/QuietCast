@@ -162,7 +162,7 @@ final class AudioPlayer {
         }
 
         // Save position of the episode we're leaving
-        saveCurrentPosition()
+        saveCurrentPosition(flushImmediately: true)
 
         tearDownCurrentItem()
         let item = AVPlayerItem(url: url)
@@ -193,7 +193,7 @@ final class AudioPlayer {
     }
 
     func pause() {
-        saveCurrentPosition()
+        saveCurrentPosition(flushImmediately: true)
         player?.pause()
         isPlaying = false
         updateNowPlaying()
@@ -426,7 +426,7 @@ final class AudioPlayer {
         guard !isScrubbing else { return }
 
         let finishedEpisode = currentEpisode
-        saveCurrentPosition()
+        saveCurrentPosition(flushImmediately: true)
 
         // Mark as fully played and reset position so replay starts from the beginning
         if let guid = finishedEpisode?.guid {
@@ -521,13 +521,14 @@ final class AudioPlayer {
 
     // MARK: - Position Persistence
 
-    private func saveCurrentPosition() {
+    private func saveCurrentPosition(flushImmediately: Bool = false) {
         guard let episode = currentEpisode, currentTime > 0 else { return }
         lastSavedTime = currentTime
         PersistenceManager.shared.savePlaybackProgress(
             seconds: currentTime,
             guid: episode.guid,
-            feedURL: feedURLForCurrentEpisode()
+            feedURL: feedURLForCurrentEpisode(),
+            flushImmediately: flushImmediately
         )
     }
 

@@ -259,6 +259,29 @@ final class FeedServiceTests: XCTestCase {
         XCTAssertEqual(feed.episodes.map(\.duration), ["3661", "45:30", "1:02:03"])
     }
 
+    func testFeedRequestDoesNotForceIdentityEncoding() async throws {
+        let server = try FixtureHTTPServer(body: Data(sampleFeed.utf8))
+        defer { server.stop() }
+        _ = try await FeedService.load(feedURL: server.url)
+        let request = server.lastRequest.lowercased()
+        XCTAssertFalse(request.contains("accept-encoding: identity"))
+        XCTAssertTrue(request.contains("user-agent: mozilla/5.0"))
+    }
+
+    func testLoadsGzipCompressedFixtureOverHTTP() async throws {
+        let server = try FixtureHTTPServer(
+            body: Data(gzippedSampleFeed),
+            contentEncoding: "gzip"
+        )
+        defer { server.stop() }
+        let feed = try await FeedService.load(feedURL: server.url)
+        XCTAssertEqual(feed.episodes.count, 3)
+        XCTAssertFalse(feed.parseFailed)
+        XCTAssertEqual(feed.episodes.map(\.guid), ["sec-1", "mmss-1", "hh-1"])
+        let request = server.lastRequest.lowercased()
+        XCTAssertFalse(request.contains("accept-encoding: identity"))
+    }
+
     func testHTTPError() async throws {
         let server = try FixtureHTTPServer(body: Data("nope".utf8), status: 500)
         defer { server.stop() }
@@ -323,6 +346,92 @@ final class LibraryDataTests: XCTestCase {
         let backupsAfterSave = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix("library.json.corrupt-") }
         XCTAssertEqual(backupsAfterSave.count, 1)
+    }
+}
+
+final class PersistenceSaveTests: XCTestCase {
+    func testPeriodicPlaybackProgressSaveIsDebounced() throws {
+        let (persistence, directory) = try makePersistence()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        persistence.savePlaybackProgress(
+            seconds: 42,
+            guid: "ep-1",
+            feedURL: "https://feeds.example.com/show"
+        )
+
+        XCTAssertEqual(persistence.playbackPosition(for: "ep-1"), 42)
+        XCTAssertNil(libraryOnDisk(in: directory)?.playbackPositions["ep-1"])
+
+        waitForDebouncedSave()
+
+        let saved = try XCTUnwrap(libraryOnDisk(in: directory))
+        XCTAssertEqual(saved.playbackPositions["ep-1"], 42)
+        XCTAssertEqual(saved.lastPlayedEpisodeGUID, "ep-1")
+        XCTAssertEqual(saved.lastPlayedFeedURL, "https://feeds.example.com/show")
+    }
+
+    func testImmediatePlaybackProgressFlushWritesNow() throws {
+        let (persistence, directory) = try makePersistence()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        persistence.savePlaybackProgress(
+            seconds: 18,
+            guid: "ep-2",
+            feedURL: "https://feeds.example.com/show",
+            flushImmediately: true
+        )
+
+        let saved = try XCTUnwrap(libraryOnDisk(in: directory))
+        XCTAssertEqual(saved.playbackPositions["ep-2"], 18)
+        XCTAssertEqual(saved.lastPlayedEpisodeGUID, "ep-2")
+    }
+
+    func testFlushToDiskWritesPendingPlaybackProgress() throws {
+        let (persistence, directory) = try makePersistence()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        persistence.savePlaybackProgress(
+            seconds: 27,
+            guid: "ep-3",
+            feedURL: "https://feeds.example.com/show"
+        )
+        XCTAssertNil(libraryOnDisk(in: directory)?.playbackPositions["ep-3"])
+
+        persistence.flushToDisk()
+
+        let saved = try XCTUnwrap(libraryOnDisk(in: directory))
+        XCTAssertEqual(saved.playbackPositions["ep-3"], 27)
+        XCTAssertEqual(saved.lastPlayedEpisodeGUID, "ep-3")
+    }
+
+    func testResettingPlaybackPositionStillFlushesImmediately() throws {
+        let (persistence, directory) = try makePersistence()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        persistence.savePlaybackPosition(0, for: "ep-4")
+
+        let saved = try XCTUnwrap(libraryOnDisk(in: directory))
+        XCTAssertEqual(saved.playbackPositions["ep-4"], 0)
+    }
+
+    private func makePersistence() throws -> (PersistenceManager, URL) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("quietcast-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let persistence = PersistenceManager()
+        persistence.storageDirectoryOverride = directory
+        return (persistence, directory)
+    }
+
+    private func libraryOnDisk(in directory: URL) -> LibraryData? {
+        let url = directory.appendingPathComponent("library.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(LibraryData.self, from: data)
+    }
+
+    private func waitForDebouncedSave() {
+        Thread.sleep(forTimeInterval: 0.8)
     }
 }
 
@@ -410,6 +519,11 @@ private let blankTitleFeed = """
 </rss>
 """
 
+/// gzip of `sampleFeed`, used to confirm URLSession inflates compressed feeds.
+private let gzippedSampleFeed: [UInt8] = [
+    31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 157, 146, 65, 79, 196, 32, 16, 133, 239, 253, 21, 132, 171, 182, 208, 86, 55, 134, 208, 238, 197, 24, 47, 198, 195, 106, 60, 179, 48, 217, 146, 20, 104, 10, 216, 245, 223, 203, 238, 106, 170, 141, 49, 186, 132, 195, 228, 241, 24, 190, 71, 134, 175, 247, 166, 71, 175, 48, 122, 237, 108, 131, 203, 130, 98, 4, 86, 58, 165, 237, 174, 193, 207, 79, 119, 249, 13, 94, 183, 25, 31, 189, 159, 93, 213, 193, 149, 238, 89, 207, 116, 136, 22, 124, 131, 187, 16, 6, 70, 200, 52, 77, 197, 73, 42, 164, 51, 68, 5, 229, 201, 224, 148, 20, 62, 228, 169, 119, 145, 4, 156, 186, 201, 78, 88, 11, 125, 170, 130, 14, 61, 180, 27, 97, 134, 30, 208, 166, 115, 19, 39, 39, 41, 227, 58, 128, 153, 29, 32, 157, 85, 126, 62, 221, 69, 173, 90, 15, 50, 47, 57, 57, 214, 25, 31, 226, 246, 86, 4, 104, 95, 64, 93, 34, 90, 161, 71, 25, 80, 69, 83, 81, 214, 140, 210, 180, 209, 5, 77, 139, 147, 79, 227, 225, 141, 3, 43, 83, 113, 20, 33, 69, 107, 235, 213, 42, 245, 91, 170, 25, 79, 95, 210, 59, 31, 71, 64, 113, 236, 79, 105, 125, 138, 11, 251, 35, 248, 49, 171, 40, 204, 80, 99, 20, 222, 6, 104, 176, 136, 74, 59, 98, 6, 216, 97, 146, 174, 147, 143, 44, 223, 34, 61, 104, 27, 3, 44, 35, 25, 227, 253, 15, 153, 172, 11, 185, 200, 85, 42, 127, 195, 191, 186, 102, 53, 61, 147, 127, 251, 95, 254, 123, 23, 199, 37, 125, 215, 125, 97, 95, 98, 148, 140, 86, 140, 214, 103, 242, 201, 63, 240, 145, 121, 176, 72, 154, 216, 54, 123, 7, 139, 197, 102, 137, 223, 2, 0, 0
+]
+
 private func makeEpisode(guid: String, pubDateTimestamp: Double?) -> Episode {
     Episode(
         guid: guid,
@@ -429,9 +543,11 @@ private final class FixtureHTTPServer {
     let url: String
     private let server: Server
 
-    init(body: Data, status: Int = 200) throws {
+    var lastRequest: String { server.lastRequest }
+
+    init(body: Data, status: Int = 200, contentEncoding: String? = nil) throws {
         let socket = Server()
-        socket.start(body: body, status: status)
+        socket.start(body: body, status: status, contentEncoding: contentEncoding)
         server = socket
         url = "http://127.0.0.1:\(socket.port)/feed.xml"
     }
@@ -446,8 +562,9 @@ private final class Server {
     private var client: Int32 = -1
     private(set) var port: UInt16 = 0
     private var running = true
+    private(set) var lastRequest = ""
 
-    func start(body: Data, status: Int) {
+    func start(body: Data, status: Int, contentEncoding: String? = nil) {
         fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         var option: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &option, socklen_t(MemoryLayout<Int32>.size))
@@ -470,10 +587,11 @@ private final class Server {
         }
         port = UInt16(bigEndian: bound.sin_port)
 
+        let encodingHeader = contentEncoding.map { "Content-Encoding: \($0)\r\n" } ?? ""
         let header = """
         HTTP/1.1 \(status) \(status == 200 ? "OK" : "Error")\r
         Content-Type: application/rss+xml\r
-        Content-Length: \(body.count)\r
+        \(encodingHeader)Content-Length: \(body.count)\r
         Connection: close\r
         \r
 
@@ -491,7 +609,10 @@ private final class Server {
             self.client = accepted
             guard accepted >= 0 else { return }
             var buffer = [UInt8](repeating: 0, count: 2048)
-            _ = read(accepted, &buffer, buffer.count)
+            let bytesRead = read(accepted, &buffer, buffer.count)
+            if bytesRead > 0 {
+                self.lastRequest = String(decoding: buffer.prefix(bytesRead), as: UTF8.self)
+            }
             payload.withUnsafeBytes { raw in
                 _ = write(accepted, raw.baseAddress, raw.count)
             }

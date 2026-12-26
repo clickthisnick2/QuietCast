@@ -106,7 +106,7 @@ jobs:
     if: needs.package-check.outputs.has_package == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: swift:6.0-jammy
+    container: swift:6.4-noble
     steps:
       - name: Install git
         timeout-minutes: 5
